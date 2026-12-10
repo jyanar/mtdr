@@ -52,7 +52,7 @@ theirs. If you use it, please cite the papers above as well as this software (se
 The port was planned, implemented, and reviewed over multiple rounds with the help
 of Claude Fable 5.1, Opus 5.5, and GPT 6 Astra. The general approach I took was to
 implement the algorithm from the 2018 and 2020 papers while also reproducing the
-output of the published MATLAB code. The scripts in 
+output of the published MATLAB code. The scripts in
 [`tests/fixtures/matlab/`](https://github.com/jyanar/mtdr/tree/main/tests/fixtures/matlab)
 run the MATLAB reference on its two demos and on simulated datasets up to the scale
 of the 2020 paper, and save what it computes. Run with MATLAB's starting points and
