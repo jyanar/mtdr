@@ -1,23 +1,35 @@
 # mtdr
 
-[![CI](https://github.com/jyanar/mtdr/actions/workflows/ci.yml/badge.svg)](https://github.com/jyanar/mtdr/actions/workflows/ci.yml)
-
 Model-based targeted dimensionality reduction (mTDR) for neural population data,
 in Python.
 
-mTDR fits trial-by-neuron-by-time activity as a sum of low-rank, time-varying
-regression coefficient matrices, one per task variable, and chooses each matrix's rank
-by AIC. It handles neurons that were not recorded simultaneously through a per-trial
-observation mask. The package provides the estimator `mtdr.MTDR` (fixed ranks or an AIC
-rank search; predict, score, project, decode), data utilities, plots (`mtdr.plot`,
-optional matplotlib) and a ground-truth simulator (`mtdr.simulate`).
+mTDR models population activity on trial $k$ as a sum of low-rank,
+time-varying regression coefficient matrices, one per task variable:
 
-Documentation: <https://jyanar.github.io/mtdr/>
+$$
+Y_k = b + \sum_{p=1}^{P} x_k^{(p)}\, W_p S_p^{\top} + E_k,
+\qquad \text{rank}(W_p S_p^{\top}) = r_p ,
+$$
+
+and chooses each rank $r_p$ by AIC. A per-trial observation mask lets neurons
+recorded in different sessions be fitted jointly.
+
+Start with [Getting started](https://jyanar.github.io/mtdr/getting-started/) to fit, evaluate and decode data
+with [`MTDR`](https://jyanar.github.io/mtdr/api/model/#mtdr.model.MTDR). [The model and its estimation](https://jyanar.github.io/mtdr/model/) explains
+the assumptions and outputs; [Differences from MATLAB](https://jyanar.github.io/mtdr/differences-from-matlab/)
+describes validation and departures from the reference. Data utilities, plotting,
+simulation and functional estimators are documented in the API reference.
+
+> [!NOTE]
+> **Status: alpha**
+>
+> The API may still change between minor versions before 1.0; changes are listed in
+> the [Changelog](https://jyanar.github.io/mtdr/changelog/).
 
 ## Installation
 
 ```bash
-pip install mtdr                  # the core
+pip install mtdr                  # the core: NumPy and SciPy
 pip install "mtdr[plot,xarray]"   # with the optional extras
 ```
 
@@ -27,58 +39,24 @@ The core needs only NumPy and SciPy (Python >= 3.11). The extras are optional:
 - `xarray`: xarray and pandas, for `MTDR.to_xarray` and
   `RankSearchHistory.to_frame`.
 
-A worked example is on the documentation's
-[Getting started](https://jyanar.github.io/mtdr/getting-started/) page.
+For development (tests, linters, this site): `pip install -e ".[dev]"`.
+
+## Notation and references
+
+- **(Mk)** is equation k of [The model and its estimation](https://jyanar.github.io/mtdr/model/), the derivation the
+  code implements; the docstrings cite these numbers.
+- **NeurIPS supplement** and **Nature Neuroscience supplement** refer to the
+  supplements of [Aoi & Pillow (2018)](https://proceedings.neurips.cc/paper/2018/hash/8a1ee9f2b7abe6e88d1a479ab6a42c5e-Abstract.html)
+  and [Aoi, Mante & Pillow (2020)](https://doi.org/10.1038/s41593-020-0696-5).
+  Citations specify a section (§), equation (eq.) or algorithm within the supplement.
 
 ## Credit
 
-mTDR is the method of
-
-- M. C. Aoi, V. Mante & J. W. Pillow (2020). Prefrontal cortex exhibits
-  multidimensional dynamic encoding during decision-making. *Nature
-  Neuroscience* 23, 1410–1420. <https://doi.org/10.1038/s41593-020-0696-5>
-- M. C. Aoi & J. W. Pillow (2018). Model-based targeted dimensionality reduction
-  for neuronal population data. *Advances in Neural Information Processing
-  Systems* 31.
-
-This package is a Python port of the authors' MATLAB demo,
-[`pillowlab/mTDRdemo`](https://github.com/pillowlab/mTDRdemo). It is not affiliated
-with or endorsed by the authors; the method and the reference implementation are
-theirs. If you use it, please cite the papers above as well as this software (see
-[`CITATION.cff`](https://github.com/jyanar/mtdr/blob/main/CITATION.cff)).
-
-## How this port was developed and checked
-
-The port was planned, implemented, and reviewed over multiple rounds with the help
-of Claude Fable 5.1, Opus 5.5, and GPT 6 Astra. The general approach I took was to
-implement the algorithm from the 2018 and 2020 papers while also reproducing the
-output of the published MATLAB code. The scripts in
-[`tests/fixtures/matlab/`](https://github.com/jyanar/mtdr/tree/main/tests/fixtures/matlab)
-run the MATLAB reference on its two demos and on simulated datasets up to the scale
-of the 2020 paper, and save what it computes. Run with MATLAB's starting points and
-settings, `mtdr` reproduces the reference's quantities (rank paths, LLs, coefficient
-estimates, etc) within numerical tolerance. Run with the package's own defaults, which
-take a slightly different optimization path, each fit must reach a likelihood at least
-as good as MATLAB's.
-
-Where the port deliberately departs from the MATLAB code (some defaults, a few fixed
-bugs, SciPy's optimizers in place of `minFunc`), each difference and, where available,
-a compatibility option is listed in
-[`docs/differences-from-matlab.md`](https://jyanar.github.io/mtdr/differences-from-matlab/). The model and
-its estimation are described in [`docs/model.md`](https://jyanar.github.io/mtdr/model/),
-with technical appendices for the equations cited by the code.
-
-## Development
-
-```bash
-pip install -e ".[dev]"   # the test, lint and docs tools
-pre-commit install
-ruff check . && ruff format --check .
-mypy
-pytest --cov=mtdr
-mkdocs serve
-```
-
-## License
-
-MIT (see [`LICENSE`](https://github.com/jyanar/mtdr/blob/main/LICENSE)).
+mTDR was introduced by Aoi & Pillow (NeurIPS 2018) and Aoi, Mante & Pillow
+(*Nature Neuroscience* 2020). This package is an independent Python port of the
+authors' MATLAB demo, [`pillowlab/mTDRdemo`](https://github.com/pillowlab/mTDRdemo),
+made by reproducing that code's output; it is not affiliated with or endorsed by the
+authors. Please cite both papers along with this software.
+[Differences from MATLAB](https://jyanar.github.io/mtdr/differences-from-matlab/) explains how the port was checked,
+where its defaults and results differ from the demo's, and which options restore the
+reference's behaviour.
