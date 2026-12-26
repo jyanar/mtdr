@@ -11,7 +11,7 @@ Y_k = b + \sum_{p=1}^{P} x_k^{(p)}\, W_p S_p^{\top} + E_k,
 \qquad \text{rank}(W_p S_p^{\top}) = r_p ,
 $$
 
-and chooses each rank $r_p$ by AIC. A per-trial observation mask lets neurons
+and chooses each rank $r_p$ by AIC or held-out log-likelihood. A per-trial observation mask lets neurons
 recorded in different sessions be fitted jointly.
 
 Start with [Getting started](https://jyanar.github.io/mtdr/getting-started/) to fit, evaluate and decode data
