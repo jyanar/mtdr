@@ -56,7 +56,8 @@ mTDR was introduced by Aoi & Pillow (NeurIPS 2018) and Aoi, Mante & Pillow
 (*Nature Neuroscience* 2020). This package is an independent Python port of the
 authors' MATLAB demo, [`pillowlab/mTDRdemo`](https://github.com/pillowlab/mTDRdemo),
 made by reproducing that code's output; it is not affiliated with or endorsed by the
-authors. Please cite both papers along with this software.
+authors. Please cite both papers along with this software
+(see [`CITATION.cff`](https://github.com/jyanar/mtdr/blob/main/CITATION.cff)).
 [Differences from MATLAB](https://jyanar.github.io/mtdr/differences-from-matlab/) explains how the port was checked,
 where its defaults and results differ from the demo's, and which options restore the
 reference's behaviour.

@@ -963,9 +963,7 @@ def test_n_jobs_search_is_identical(
     # The candidates fitted in worker processes give the same search, fit,
     # warnings and verbose=2 lines (a round's lines at its end, in regressor
     # order) as fitting them in turn. refine_max_iter=1 makes every fit fail,
-    # so the aggregated warning lists candidates from the workers. The workers'
-    # BLAS runs on one thread and the caller's may not, so numbers are compared
-    # to rounding (equal bit for bit on the builds measured). With
+    # so the aggregated warning lists candidates from the workers. With
     # basis_preconditioning, the workers' cold candidates are scaled.
     kw: dict[str, Any] = {
         "ranks": "aic",
@@ -1001,8 +999,13 @@ def test_n_jobs_search_is_identical(
     assert a.converged == b.converged
     assert a.n_fits == b.n_fits
     assert two.log_likelihood_ == pytest.approx(one.log_likelihood_, rel=1e-10)
+    # Workers run single-threaded BLAS. Different summation orders in the caller
+    # can shift small coefficients disproportionately. Compare each matrix in
+    # Frobenius norm (up to 1.06e-8 relative on Windows with OpenBLAS Haswell).
     for name in one.B_:
-        np.testing.assert_allclose(two.B_[name], one.B_[name], rtol=1e-8, atol=1e-10)
+        ref, got = one.B_[name], two.B_[name]
+        assert got.shape == ref.shape
+        assert np.linalg.norm(got - ref) <= 2e-8 * np.linalg.norm(ref), name
 
     def digitless(text: str) -> str:
         return re.sub(r"\d", "#", text)

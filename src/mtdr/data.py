@@ -744,7 +744,7 @@ def _soft_warnings(
     out: list[str] = []
     keep = np.flatnonzero(~constant)
     if keep.size >= 2:
-        corr = np.abs(np.corrcoef(Xr[:, keep], rowvar=False))
+        corr = np.asarray(np.abs(np.corrcoef(Xr[:, keep], rowvar=False)))
         pairs = [
             (names[int(keep[a])], names[int(keep[b])], float(corr[a, b]))
             for a in range(keep.size)
