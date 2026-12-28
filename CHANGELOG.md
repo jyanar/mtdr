@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-28
+
+### Added
+
+- Regressor groups, `MTDR(groups={"sa": ["sa_1", "sa_2", "sa_3", "sa_4"]})`: the listed
+  columns share one neural basis and one rank, each keeping its own temporal basis
+  ($B_p=W_gS_p^\top$). Latent quantities are keyed by group, column quantities by column
+  (new `groups_`, `group_names_`); every method, plot, `to_xarray` and the rank search
+  support groups. The model and its derivations are section 11 of "The model and its
+  estimation".
+- `groups=` (column indices) in `mtdr.mmle`, `fit_svd` and `mtdr.aic`; `MMLEFit` and
+  `SVDFit` record their groups.
+- `mtdr.resolve_groups`, and `mtdr.categorical_design` / `CategoricalDesign` for a
+  categorical regressor as one group of orthonormal zero-sum columns.
+- `simulate(groups=...)` and `greedy_aic(max_rank=...)` with one cap per regressor.
+
+### Changed
+
+- The `ValidationError` for a rank-deficient pooled design names a categorical level
+  absent from the fitted trials as one cause.
+
+### Fixed
+
+- `MTDR.project(..., basis=...)` raises `ParameterError`, not NumPy's `ValueError`, for
+  a ragged basis.
+
+Without `groups` every number is unchanged, bit for bit. Models, fits and simulations
+pickled by 0.1.0 load as ungrouped ones.
+
 ## [0.1.0] - 2026-10-08
 
 First public release: a Python port of the MATLAB mTDR demo

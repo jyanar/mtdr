@@ -20,10 +20,24 @@ FloatArray = NDArray[np.float64]
 BoolArray = NDArray[np.bool_]
 
 
-def design(X_i: FloatArray, S: Sequence[FloatArray]) -> FloatArray:
-    """Phi_i of (M8), `(n_i T, r_tot)`: row block j is [x_j1 S_1, ..., x_jP S_P]."""
+def design(
+    X_i: FloatArray,
+    S: Sequence[FloatArray],
+    groups: Sequence[Sequence[int]] | None = None,
+) -> FloatArray:
+    """Phi_i of (M8), `(n_i T, r_lat)`: row block j is [x_j1 S_1, ..., x_jP S_P].
+
+    With `groups`, (M52): the columns of a group share one latent weight, so
+    the group's block is the sum over its columns of kron(X_i[:, p], S_p).
+    """
     T = S[0].shape[0]
-    cols = [np.kron(X_i[:, [p]], S[p]) for p in range(len(S)) if S[p].shape[1]]
+    cols = []
+    for members in groups or [[p] for p in range(len(S))]:
+        block = np.zeros((X_i.shape[0] * T, S[members[0]].shape[1]))
+        for p in members:
+            block += np.kron(X_i[:, [p]], S[p])
+        if block.shape[1]:
+            cols.append(block)
     if not cols:
         return np.zeros((X_i.shape[0] * T, 0))
     return np.concatenate(cols, axis=1)
@@ -43,6 +57,7 @@ def nll(
     S: Sequence[FloatArray],
     lam: FloatArray,
     b: FloatArray | None,
+    groups: Sequence[Sequence[int]] | None = None,
 ) -> FloatArray:
     """Per-neuron fully normalised NLL of zeta_i ~ N(1 (x) b_i, Sigma_i)."""
     out = np.zeros(Y.shape[1])
@@ -50,7 +65,7 @@ def nll(
         X_i, Y_i = _neuron(Y, X, mask, i)
         if X_i.shape[0] == 0:
             continue
-        Phi = design(X_i, S)
+        Phi = design(X_i, S, groups)
         z = Y_i.ravel()  # trial-major, time fastest, as in (M5)
         if b is not None:
             z = z - np.tile(b[i], X_i.shape[0])
@@ -69,9 +84,10 @@ def posterior(
     S: Sequence[FloatArray],
     lam: FloatArray,
     b: FloatArray | None,
+    groups: Sequence[Sequence[int]] | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     """Posterior mean and covariance of w_i, (M25): direct Gaussian conditioning."""
-    rtot = sum(s.shape[1] for s in S)
+    rtot = sum(S[m[0]].shape[1] for m in groups or [[p] for p in range(len(S))])
     n = Y.shape[1]
     means = np.zeros((n, rtot))
     covs = np.broadcast_to(np.eye(rtot), (n, rtot, rtot)).copy()
@@ -79,7 +95,7 @@ def posterior(
         X_i, Y_i = _neuron(Y, X, mask, i)
         if X_i.shape[0] == 0:
             continue
-        Phi = design(X_i, S)
+        Phi = design(X_i, S, groups)
         z = Y_i.ravel()
         if b is not None:
             z = z - np.tile(b[i], X_i.shape[0])
@@ -97,13 +113,14 @@ def gls_intercept(
     mask: BoolArray,
     S: Sequence[FloatArray],
     lam: FloatArray,
+    groups: Sequence[Sequence[int]] | None = None,
 ) -> FloatArray:
     """GLS mean of zeta_i ~ N(1 (x) b_i, Sigma_i): what (M33) computes."""
     n, T = Y.shape[1], Y.shape[2]
     out = np.zeros((n, T))
     for i in range(n):
         X_i, Y_i = _neuron(Y, X, mask, i)
-        Phi = design(X_i, S)
+        Phi = design(X_i, S, groups)
         Sigma_inv = np.linalg.inv(np.eye(Y_i.size) / lam[i] + Phi @ Phi.T)
         M = np.kron(np.ones((X_i.shape[0], 1)), np.eye(T))
         out[i] = np.linalg.solve(M.T @ Sigma_inv @ M, M.T @ Sigma_inv @ Y_i.ravel())
@@ -211,13 +228,14 @@ def expected_residual(
     S: Sequence[FloatArray],
     lam: FloatArray,
     b: FloatArray | None,
+    groups: Sequence[Sequence[int]] | None = None,
 ) -> FloatArray:
     """E ||zeta_i - Phi_i w_i||^2 under the posterior of w_i, (M27b), (M30)."""
-    means, covs = posterior(Y, X, mask, S, lam, b)
+    means, covs = posterior(Y, X, mask, S, lam, b, groups)
     out = np.zeros(Y.shape[1])
     for i in range(Y.shape[1]):
         X_i, Y_i = _neuron(Y, X, mask, i)
-        Phi = design(X_i, S)
+        Phi = design(X_i, S, groups)
         z = Y_i.ravel()
         if b is not None:
             z = z - np.tile(b[i], X_i.shape[0])

@@ -16,7 +16,10 @@ estimator and never fit anything:
   sessions into one union-trial tensor with a block-diagonal mask, the
   observation model (M3), (M9) the estimators are written for;
 - [`split_trials`][mtdr.data.split_trials] draws a trial split for held-out
-  comparisons.
+  comparisons;
+- [`resolve_groups`][mtdr.data.resolve_groups] and
+  [`categorical_design`][mtdr.data.categorical_design] serve regressor groups
+  (`docs/model.md` § 11).
 
 The package never centres or rescales `X` or `Y`.
 """
@@ -24,17 +27,19 @@ The package never centres or rescales `X` or `Y`.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from mtdr._args import (
+    RESERVED_NAMES,
     as_int,
     as_list,
     as_real,
+    real_array,
     require_names,
     require_non_negative_real,
 )
@@ -43,12 +48,18 @@ from mtdr.errors import DesignWarning, ParameterError, ValidationError
 from mtdr.stats import sufficient_statistics
 from mtdr.svd_fit import RANK_TOLERANCE, _least_squares, _normal_equations
 
+if TYPE_CHECKING:
+    from mtdr.model import MTDR
+
 __all__ = [
+    "CategoricalDesign",
     "ConditionAverage",
     "DesignReport",
     "StackedSessions",
+    "categorical_design",
     "check_design",
     "condition_average",
+    "resolve_groups",
     "split_trials",
     "stack_sessions",
     "validate_inputs",
@@ -686,7 +697,8 @@ def _design_problems(
     rank = _rank(Xr)
     if rank < P:
         problems.append(
-            f"X has rank {rank} < {P} columns (exactly collinear columns); drop the "
+            f"X has rank {rank} < {P} columns (exactly collinear columns, for "
+            "example a categorical level absent from the fitted trials); drop the "
             "redundant ones"
         )
     if ci:
@@ -701,7 +713,8 @@ def _design_problems(
             problems.append(
                 "a combination of the columns of X is constant, so it is collinear "
                 "with the intercept: with condition_independent=True an indicator "
-                "coding must drop one level"
+                "coding must drop one level (for example, a categorical level "
+                "absent from the fitted trials)"
             )
     return problems
 
@@ -1205,6 +1218,460 @@ def split_trials(
     test_idx = np.array(sorted(test), dtype=np.int64)
     train_idx = np.setdiff1d(np.arange(n), test_idx).astype(np.int64)
     return train_idx, test_idx
+
+
+# =========================================================================== groups
+
+
+def resolve_groups(
+    regressor_names: Sequence[str], groups: Mapping[str, Sequence[str]] | None
+) -> dict[str, tuple[str, ...]]:
+    r"""Resolve regressor groups against the column names: every group, in order.
+
+    The rules of [`MTDR(groups=...)`][mtdr.model.MTDR] (`docs/model.md` § 11),
+    which `fit` applies: a column `groups` does not list is a group of its own,
+    named after it; a group may be named after one of its own columns only.
+    Groups are ordered by their smallest member's column and members by
+    column, whatever the mapping's order.
+
+    Parameters
+    ----------
+    regressor_names : sequence of str
+        The columns of `X`, in order.
+    groups : mapping of str to sequence of str, or None
+        Group name to member column names; `None` makes every column its own
+        group.
+
+    Returns
+    -------
+    dict of str to tuple of str
+        `{group: (member, ...)}` for every group, in group order.
+
+    Raises
+    ------
+    ParameterError
+        For a malformed `groups` (names, member lists, a column listed twice),
+        a member that is not a column, or a group named after another column.
+
+    Examples
+    --------
+    >>> from mtdr import resolve_groups
+    >>> names = ["choice", "sa_1", "sa_2", "sa_3", "sa_4"]
+    >>> resolve_groups(names, {"sa": ["sa_2", "sa_1", "sa_3", "sa_4"]})
+    {'choice': ('choice',), 'sa': ('sa_1', 'sa_2', 'sa_3', 'sa_4')}
+    >>> resolve_groups(["a", "b"], None)
+    {'a': ('a',), 'b': ('b',)}
+    """
+    entries = as_list(regressor_names)
+    if entries is None:
+        raise ParameterError(
+            f"regressor_names must be a sequence of str; got {regressor_names!r}"
+        )
+    names = require_names(entries, len(entries))
+    spec = _group_spec(groups)
+    if spec is None:
+        return {name: (name,) for name in names}
+    index = {name: p for p, name in enumerate(names)}
+    owner: dict[str, str] = {}
+    for group, members in spec.items():
+        unknown = [m for m in members if m not in index]
+        if unknown:
+            raise ParameterError(
+                f"groups[{group!r}] names {unknown}, which are not columns of X; the "
+                f"columns are {list(names)}"
+            )
+        owner.update(dict.fromkeys(members, group))
+    for group in spec:
+        if group in index and owner.get(group) != group:
+            if group in owner:
+                raise ParameterError(
+                    f"group name {group!r} is a column of group {owner[group]!r}: a "
+                    "group may be named after one of its own columns only"
+                )
+            raise ParameterError(
+                f"group name {group!r} is a column that no group lists, so it is "
+                f"also the name of that column's own group; rename group {group!r}"
+            )
+    resolved = [
+        (group, tuple(sorted(members, key=index.__getitem__)))
+        for group, members in spec.items()
+    ]
+    resolved += [(name, (name,)) for name in names if name not in owner]
+    resolved.sort(key=lambda item: index[item[1][0]])
+    return dict(resolved)
+
+
+def _group_spec(groups: object) -> dict[str, tuple[str, ...]] | None:
+    """Check `groups` without the column names, as `MTDR`'s constructor does."""
+    if groups is None:
+        return None
+    if not isinstance(groups, Mapping):
+        raise ParameterError(
+            "groups must be a mapping of group name to a sequence of column names, "
+            f"or None; got {type(groups).__name__}"
+        )
+    out: dict[str, tuple[str, ...]] = {}
+    where: dict[str, str] = {}
+    for group, members in groups.items():
+        if not isinstance(group, str) or not group:
+            raise ParameterError(
+                f"group names must be non-empty strings; got {group!r}"
+            )
+        if group in RESERVED_NAMES:
+            raise ParameterError(f"group name {group!r} is reserved")
+        if isinstance(members, str | bytes):
+            raise ParameterError(
+                f"groups[{group!r}] is the string {members!r}; give a sequence of "
+                f"column names, e.g. [{members!r}]"
+            )
+        entries = as_list(members)
+        if not entries:
+            raise ParameterError(
+                f"groups[{group!r}] must be a non-empty sequence of column names; "
+                f"got {members!r}"
+            )
+        for member in entries:
+            if not isinstance(member, str):
+                raise ParameterError(
+                    f"groups[{group!r}] holds {member!r}, which is not a column name"
+                )
+            if member in where:
+                other = where[member]
+                place = "twice in it" if other == group else f"in {other!r} too"
+                raise ParameterError(
+                    f"column {member!r} of group {group!r} appears {place}: a column "
+                    "belongs to one group"
+                )
+            where[member] = group
+        out[group] = tuple(str(m) for m in entries)
+    return out
+
+
+@dataclass(frozen=True, eq=False)
+class CategoricalDesign:
+    r"""A categorical regressor coded as one group of orthonormal zero-sum columns.
+
+    Returned by [`categorical_design`][mtdr.data.categorical_design]: with
+    $L$ levels and the basis $Q$, `(L, L - 1)`, the design is $X=DQ$ for the
+    one-hot indicators $D$ (`docs/model.md` § 11.7). Arrays are read-only, also
+    after unpickling.
+
+    Attributes
+    ----------
+    name : str
+        The group's name; the columns are named after it.
+    levels : numpy.ndarray
+        `(L,)`, the levels in coding order.
+    counts : numpy.ndarray
+        `(L,)` int, trials per level among the coded values.
+    basis : numpy.ndarray
+        `(L, L - 1)`, $Q$: row $a$ codes level $a$.
+    columns : tuple of str
+        `(f"{name}_1", ..., f"{name}_{L-1}")`.
+    X : numpy.ndarray
+        `(n_trials, L - 1)`, $Q$'s row of each trial's level.
+    """
+
+    name: str
+    levels: NDArray[Any]
+    counts: IntArray
+    basis: FloatArray
+    columns: tuple[str, ...]
+    X: FloatArray
+
+    def __post_init__(self) -> None:
+        """Make the arrays read-only."""
+        freeze([self.levels, self.counts, self.basis, self.X])
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Restore a pickled object with its arrays read-only again."""
+        restore_frozen(self, state)
+
+    def __repr__(self) -> str:
+        """Summarise the coding instead of printing the arrays."""
+        return (
+            f"CategoricalDesign(name={self.name!r}, levels={self.levels.tolist()}, "
+            f"counts={self.counts.tolist()}, columns={list(self.columns)})"
+        )
+
+    @property
+    def groups(self) -> dict[str, tuple[str, ...]]:
+        """`{name: columns}`, a new dict, ready to merge into `MTDR(groups=...)`."""
+        return {self.name: self.columns}
+
+    def encode(self, values: ArrayLike) -> FloatArray:
+        """Code labels as rows of the basis, for held-out or new trials.
+
+        Parameters
+        ----------
+        values : array_like
+            `(n_trials,)` labels among `levels`, by the rules of
+            `categorical_design`; levels may be absent.
+
+        Returns
+        -------
+        numpy.ndarray
+            `(n_trials, L - 1)`, a new array.
+
+        Raises
+        ------
+        ValidationError
+            As `categorical_design` for `values`, or for labels outside
+            `levels`.
+        """
+        out: FloatArray = np.array(self.basis[_level_index(values, self.levels)])
+        return out
+
+    def rows(self) -> FloatArray:
+        """Return the `L` candidate rows of the group for `MTDR.decode`'s `levels`.
+
+        Returns
+        -------
+        numpy.ndarray
+            `(L, L - 1)`, a copy of `basis`: row `a` is level `a`'s coding.
+        """
+        out: FloatArray = np.array(self.basis)
+        return out
+
+    def level_responses(self, model: MTDR) -> FloatArray:
+        r"""Return each level's coefficient matrix $B_a=\sum_pQ_{ap}B_p$, (M61).
+
+        Defined for any fitted model with the coding's columns, whether they
+        form one group or separate terms, so the two fits can be compared
+        level by level. Add `model.intercept_` for the level means; the
+        responses sum to zero over the levels.
+
+        Parameters
+        ----------
+        model : MTDR
+            A fitted model whose `regressor_names_` include `columns`.
+
+        Returns
+        -------
+        numpy.ndarray
+            `(L, n_neurons, n_bins)`.
+
+        Raises
+        ------
+        ParameterError
+            If the model lacks some of the columns (the message names them).
+        NotFittedError
+            If the model is not fitted.
+        """
+        model._check_fitted()
+        missing = [c for c in self.columns if c not in model.regressor_names_]
+        if missing:
+            raise ParameterError(
+                f"the model has no columns {missing} of {self.name!r}; its columns "
+                f"are {list(model.regressor_names_)}"
+            )
+        B = np.stack([model.B_[column] for column in self.columns])
+        out: FloatArray = np.einsum("ap,pit->ait", self.basis, B)
+        return out
+
+
+def categorical_design(
+    values: ArrayLike,
+    levels: ArrayLike | None = None,
+    *,
+    name: str,
+    basis: Literal["polynomial"] | ArrayLike = "polynomial",
+) -> CategoricalDesign:
+    r"""Code a categorical regressor as one regressor group, `docs/model.md` § 11.7.
+
+    With $L$ levels the coding has $L-1$ columns, the rows of a fixed basis $Q$
+    with $Q^\top Q=I$ and $Q^\top\mathbf 1=0$. Fitted as one group
+    (`MTDR(groups=design.groups)`), the level responses (M61) share one neural
+    basis and sum to zero: zero is the equally weighted average of the levels,
+    not a reference level or the trial-weighted mean.
+
+    Parameters
+    ----------
+    values : array_like
+        `(n_trials,)` labels: all real numbers, all strings or all booleans.
+        Missing values (`None`, `NaN`, `pandas.NA`, masked entries) and other
+        objects are refused; the string `"nan"` is an ordinary label.
+    levels : array_like, optional
+        The distinct levels in coding order, at least two, by the same rules;
+        levels absent from `values` are allowed. `None` takes the sorted
+        distinct values.
+    name : str
+        The group's name (keyword-only); the columns are `name_1`, ...,
+        `name_{L-1}`.
+    basis : "polynomial" or array_like
+        $Q$. `"polynomial"`: the orthonormal polynomials of the level indices
+        $0,\dots,L-1$, i.e. the $Q$ factor of the Vandermonde matrix
+        $[1,x,\dots,x^{L-1}]$ without its constant column, leading coefficients
+        positive (computed by a stable three-term recurrence; for five levels,
+        the linear, quadratic, cubic and quartic columns divided by their
+        norms). An array: a finite real $(L, L-1)$ basis, zero-sum and
+        orthonormal to $10^{-10}$. Any such basis gives the same fitted model
+        (§ 11.9).
+
+    Returns
+    -------
+    CategoricalDesign
+        The coding, its design `X` and its `groups`.
+
+    Raises
+    ------
+    ValidationError
+        For `values` or `levels` that are not 1-D, hold missing or unsupported
+        labels (the message lists their positions), or mix kinds; values
+        outside `levels`; fewer than two levels or repeated levels.
+    ParameterError
+        For a bad `name` (empty, not a string, reserved) or `basis` (complex,
+        the wrong shape, or not orthonormal and zero-sum:
+        `scipy.linalg.orth(C - C.mean(axis=0))` gives one for a coding `C`).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from mtdr import categorical_design
+    >>> design = categorical_design([3, 6, 12, 24, 48, 12], name="sa")
+    >>> design.columns, design.X.shape, design.counts.tolist()
+    (('sa_1', 'sa_2', 'sa_3', 'sa_4'), (6, 4), [1, 1, 2, 1, 1])
+    >>> bool(np.allclose(design.basis[:, 0] * np.sqrt(10), [-2, -1, 0, 1, 2]))
+    True
+    >>> design.groups
+    {'sa': ('sa_1', 'sa_2', 'sa_3', 'sa_4')}
+    """
+    given: object = name
+    if not isinstance(given, str) or not given:
+        raise ParameterError(f"name must be a non-empty string; got {name!r}")
+    if name in RESERVED_NAMES:
+        raise ParameterError(f"name {name!r} is reserved")
+    labels = _labels(values, "values")
+    if levels is None:
+        level_arr = np.unique(labels)
+    else:
+        level_arr = _labels(levels, "levels")
+        if len(set(level_arr.tolist())) != level_arr.size:
+            raise ValidationError(f"levels repeat a level: {level_arr.tolist()}")
+    L = int(level_arr.size)
+    if L < 2:
+        raise ValidationError(
+            "a categorical regressor needs at least two levels; got "
+            f"{level_arr.tolist()}"
+        )
+    columns = require_names([f"{name}_{j}" for j in range(1, L)], L - 1)
+    polynomial = isinstance(basis, str) and basis == "polynomial"
+    Q = _polynomial_basis(L) if polynomial else _basis(basis, L)
+    index = _level_index(labels, level_arr)
+    return CategoricalDesign(
+        name=name,
+        levels=level_arr,
+        counts=np.bincount(index, minlength=L).astype(np.int64),
+        basis=Q,
+        columns=columns,
+        X=np.array(Q[index]),
+    )
+
+
+def _labels(values: object, what: str) -> NDArray[Any]:
+    """Return categorical labels as a 1-D array, or raise `ValidationError`.
+
+    Each original scalar, before any conversion that could turn a `NaN` into
+    the string `"nan"` or drop a mask, must be a finite real number, a string
+    or a boolean, all of one kind.
+    """
+    data: Any = values
+    if isinstance(values, np.ma.MaskedArray):
+        masked = np.ma.getmaskarray(values)
+        if masked.any():
+            raise ValidationError(
+                f"{what} has masked labels at {_listed(np.flatnonzero(masked))}; "
+                "drop those trials"
+            )
+        data = values.data
+    items = np.array(data, dtype=object)
+    if items.ndim != 1:
+        raise ValidationError(
+            f"{what} must be 1-D, one label per trial; got shape {items.shape}"
+        )
+    kinds = [_label_kind(v) for v in items]
+    bad = [k for k, kind in enumerate(kinds) if kind is None]
+    if bad:
+        raise ValidationError(
+            f"{what} has missing or unsupported labels at {_listed(bad)}: "
+            f"{_listed(repr(items[k]) for k in bad)}; labels are finite real "
+            "numbers, strings or booleans, none missing"
+        )
+    found = sorted({str(kind) for kind in kinds})
+    if len(found) > 1:
+        raise ValidationError(f"{what} mixes {' and '.join(found)}; use one kind")
+    return np.array(items.tolist()) if items.size else np.array([])
+
+
+def _label_kind(value: object) -> str | None:
+    """`"booleans"`, `"numbers"` or `"strings"`; `None` for anything else."""
+    if isinstance(value, bool | np.bool_):
+        return "booleans"
+    if isinstance(value, str):
+        return "strings"
+    if isinstance(value, int | np.integer):
+        return "numbers"
+    if isinstance(value, float | np.floating):
+        return "numbers" if np.isfinite(value) else None
+    return None
+
+
+def _level_index(values: object, levels: NDArray[Any]) -> IntArray:
+    """Return each value's level index; raise listing the labels outside `levels`."""
+    labels = _labels(values, "values").tolist()
+    lookup = {level: k for k, level in enumerate(levels.tolist())}
+    index = [lookup.get(v, -1) for v in labels]
+    outside = sorted({repr(v) for v, k in zip(labels, index, strict=True) if k < 0})
+    if outside:
+        raise ValidationError(
+            f"values holds labels {_listed(outside)} that are not among the levels "
+            f"{levels.tolist()}"
+        )
+    return np.array(index, dtype=np.int64)
+
+
+#: An explicit categorical basis must be orthonormal and zero-sum to this.
+_BASIS_TOLERANCE = 1e-10
+
+
+def _basis(basis: object, L: int) -> FloatArray:
+    """Return an explicit `(L, L - 1)` basis, checked; complex is refused."""
+    Q = real_array(basis)
+    if Q is None or Q.shape != (L, L - 1) or not np.isfinite(Q).all():
+        got = "a non-real or ragged array" if Q is None else f"shape {Q.shape}"
+        raise ParameterError(
+            f"basis must be 'polynomial' or a finite real (L, L - 1) = ({L}, "
+            f"{L - 1}) array; got {repr(basis) if isinstance(basis, str) else got}"
+        )
+    sums = float(np.abs(Q.sum(axis=0)).max())
+    gram = float(np.abs(Q.T @ Q - np.eye(L - 1)).max())
+    if sums > _BASIS_TOLERANCE * np.sqrt(L) or gram > _BASIS_TOLERANCE:
+        raise ParameterError(
+            "basis must have orthonormal columns that sum to zero (column sums up to "
+            f"{sums:.3g}, |Q'Q - I| up to {gram:.3g}); scipy.linalg.orth(C - "
+            "C.mean(axis=0)) gives such a basis for a coding C"
+        )
+    return Q
+
+
+def _polynomial_basis(L: int) -> FloatArray:
+    r"""Orthonormal polynomials of the indices $0,\dots,L-1$, constant dropped.
+
+    The three-term (Stieltjes) recurrence with a full re-orthogonalisation, on
+    the indices scaled to $[-1, 1]$ (the same polynomials): the Vandermonde
+    matrix's $Q$ factor, leading coefficients positive, without its
+    ill-conditioning.
+    """
+    x = np.linspace(-1.0, 1.0, L)
+    Q = np.zeros((L, L))
+    Q[:, 0] = 1.0 / np.sqrt(L)
+    for j in range(1, L):
+        v = x * Q[:, j - 1]
+        for _ in range(2):  # re-orthogonalise against every earlier column
+            v -= Q[:, :j] @ (Q[:, :j].T @ v)
+        Q[:, j] = v / np.linalg.norm(v)
+    out: FloatArray = np.ascontiguousarray(Q[:, 1:])
+    return out
 
 
 # =========================================================================== helpers

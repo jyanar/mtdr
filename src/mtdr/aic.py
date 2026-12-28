@@ -14,6 +14,8 @@ different things (`docs/model.md` § 3.3, § 7.1):
 The two likelihoods are different objects, so the AIC values of the two
 estimators are never comparable. `formula="reference"` gives the counts the
 MATLAB demo uses, for parity fixtures only.
+
+With regressor groups (`docs/model.md` § 11) the ranks are per group, (M59)-(M60).
 """
 
 from __future__ import annotations
@@ -24,7 +26,8 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from mtdr._args import as_bool, as_int, as_real, positive_int, require_int_vector
+from mtdr import _groups
+from mtdr._args import as_bool, as_int, as_real, positive_int
 from mtdr.errors import ParameterError
 
 __all__ = ["aic", "n_parameters_mmle", "n_parameters_svd"]
@@ -37,8 +40,9 @@ def n_parameters_svd(
     *,
     condition_independent: bool = True,
     formula: Literal["textbook", "reference"] = "textbook",
+    groups: Sequence[Sequence[int]] | None = None,
 ) -> int:
-    r"""Count the parameters of the SVD / reduced-rank fit, (M21b) or (M20b).
+    r"""Count the parameters of the SVD / reduced-rank fit, (M21b), (M59) or (M20b).
 
     `"textbook"` (the default, (M21b)) counts the dimension of the
     set of rank-$r_p$ matrices $n\times T$ for every regressor, one noise
@@ -48,6 +52,8 @@ def n_parameters_svd(
     $$
     K_{svd}(r)=\sum_p r_p\,(n+T-r_p)+n\;\big[+\,nT\big].
     $$
+
+    With `groups`, (M59): $r_g(n+\lvert g\rvert T-r_g)$ per group instead.
 
     `"reference"` is the count in the MATLAB `SVDRegB_AIC`, (M20b),
     $K=(nP'+TP'-\sum r')\sum r'$, where, as in the demo, $P'$ and $r'$
@@ -61,7 +67,8 @@ def n_parameters_svd(
     ----------
     ranks : sequence of int
         Rank $r_p$ of each regressor, `0 <= r_p <= min(n_neurons, n_bins)`,
-        in `X` column order; the intercept is not an entry.
+        in `X` column order; the intercept is not an entry. With `groups`,
+        one rank $r_g$ per group, `0 <= r_g <= min(n_neurons, |g| n_bins)`.
     n_neurons : int
         $n$, positive.
     n_bins : int
@@ -70,6 +77,9 @@ def n_parameters_svd(
         Count the full-rank intercept.
     formula : {"textbook", "reference"}
         Which count.
+    groups : sequence of sequence of int, optional
+        Regressor groups as column indices (keyword-only), a partition ordered
+        by smallest column (`docs/model.md` § 11); only their sizes enter.
 
     Returns
     -------
@@ -79,8 +89,9 @@ def n_parameters_svd(
     Raises
     ------
     ParameterError
-        For a rank outside `[0, min(n_neurons, n_bins)]`, non-positive sizes,
-        an empty `ranks`, or an unknown `formula`.
+        For a rank outside its cap, non-positive sizes, an empty `ranks`, an
+        unknown `formula`, bad `groups`, or `formula="reference"` with a group
+        of several columns (the MATLAB code has no groups).
 
     Examples
     --------
@@ -89,14 +100,21 @@ def n_parameters_svd(
     100
     >>> n_parameters_svd([2, 1], 10, 5, formula="reference")   # (30 + 15 - 8) * 8
     296
+    >>> n_parameters_svd([2], 10, 5, groups=[[0, 1]])   # 2*(10 + 10 - 2) + 10 + 50
+    96
     """
-    r, n, T = _counts_args(ranks, n_neurons, n_bins)
+    r, sizes, n, T = _counts_args(ranks, n_neurons, n_bins, groups)
     ci = as_bool("condition_independent", condition_independent)
     m = min(n, T)
     if formula == "textbook":
-        k = sum(rp * (n + T - rp) for rp in r) + n
+        k = sum(rg * (n + s * T - rg) for rg, s in zip(r, sizes, strict=True)) + n
         return k + (m * (n + T - m) if ci else 0)
     if formula == "reference":
+        if max(sizes) > 1:
+            raise ParameterError(
+                "formula='reference' is the MATLAB code's count, kept for parity "
+                "fixtures; the MATLAB code has no regressor groups"
+            )
         r_full = [*r, m] if ci else r
         P = len(r_full)
         total = sum(r_full)
@@ -111,8 +129,9 @@ def n_parameters_mmle(
     *,
     condition_independent: bool = True,
     formula: Literal["identifiable", "reference"] = "identifiable",
+    groups: Sequence[Sequence[int]] | None = None,
 ) -> int:
-    r"""Count the parameters of the marginal-likelihood fit, (M38a) or (M38).
+    r"""Count the parameters of the marginal-likelihood fit, (M38a), (M38) or (M60).
 
     `"identifiable"` (the default, (M38a)): one precision per neuron, the
     bases $S_p$ modulo the orthogonal rotation $S_p\to S_pQ_p$ that leaves the
@@ -128,10 +147,17 @@ def n_parameters_mmle(
     integrated-out weights are not counted by either. Without the intercept
     the reference count drops the $nT$ entries of $b$ as well.
 
+    With `groups`, (M60): a group's $\lvert g\rvert$ bases have $\lvert
+    g\rvert Tr_g$ entries and one shared gauge $S_p\to S_pO_g$; `"reference"`
+    is then the parameter vector's length, the count `MTDR`'s search selects
+    with.
+
     Parameters
     ----------
     ranks : sequence of int
-        Rank $r_p$ of each regressor, `0 <= r_p <= min(n_neurons, n_bins)`.
+        Rank $r_p$ of each regressor, `0 <= r_p <= min(n_neurons, n_bins)`;
+        with `groups`, one rank per group, `0 <= r_g <= min(n_neurons,
+        |g| n_bins)`.
     n_neurons : int
         $n$, positive.
     n_bins : int
@@ -140,6 +166,8 @@ def n_parameters_mmle(
         Count the intercept.
     formula : {"identifiable", "reference"}
         Which count.
+    groups : sequence of sequence of int, optional
+        As [`n_parameters_svd`][mtdr.aic.n_parameters_svd].
 
     Returns
     -------
@@ -158,14 +186,17 @@ def n_parameters_mmle(
     1725
     >>> n_parameters_mmle([3, 4, 2], 100, 15, formula="reference")   # 100 + 135 + 1500
     1735
+    >>> n_parameters_mmle([3, 2], 100, 15, groups=[[0, 1, 2], [3]])  # 100+132+29+1500
+    1761
     """
-    r, n, T = _counts_args(ranks, n_neurons, n_bins)
+    r, sizes, n, T = _counts_args(ranks, n_neurons, n_bins, groups)
     ci = as_bool("condition_independent", condition_independent)
-    intercept = n * T if ci else 0
+    entries = n + T * sum(s * rg for rg, s in zip(r, sizes, strict=True))
+    entries += n * T if ci else 0
     if formula == "identifiable":
-        return n + sum(T * rp - rp * (rp - 1) // 2 for rp in r) + intercept
+        return entries - sum(rg * (rg - 1) // 2 for rg in r)
     if formula == "reference":
-        return n + T * sum(r) + intercept
+        return entries
     raise ParameterError(
         f"formula must be 'identifiable' or 'reference'; got {formula!r}"
     )
@@ -216,15 +247,11 @@ def aic(log_likelihood: float, n_parameters: int) -> float:
 
 
 def _counts_args(
-    ranks: object, n_neurons: object, n_bins: object
-) -> tuple[list[int], int, int]:
+    ranks: object, n_neurons: object, n_bins: object, groups: object
+) -> tuple[list[int], tuple[int, ...], int, int]:
+    """Return the checked ranks, the group sizes (ones without groups), n and T."""
     n = positive_int("n_neurons", n_neurons)
     T = positive_int("n_bins", n_bins)
-    r = require_int_vector("ranks", ranks, minimum=0)
-    m = min(n, T)
-    for p, rp in enumerate(r):
-        if rp > m:
-            raise ParameterError(
-                f"ranks[{p}] is {rp}, above min(n_neurons, n_bins) = {m}"
-            )
-    return r, n, T
+    grouping = _groups.as_grouping(groups, None)
+    r = _groups.require_ranks(ranks, grouping, None, n, T)
+    return r, (1,) * len(r) if grouping is None else grouping.sizes, n, T
