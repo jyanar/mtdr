@@ -241,6 +241,7 @@ def test_a_group_named_after_its_own_column(data: Any) -> None:
 
 def test_explicit_singletons_are_the_default_bit_for_bit(data: Any) -> None:
     # groups=None and every column its own explicit group: identical outputs.
+    pytest.importorskip("xarray")
     sim = data[0]
     singles = {name: [name] for name in NAMES}
     for kw in (
@@ -277,6 +278,7 @@ def test_explicit_singletons_are_the_default_bit_for_bit(data: Any) -> None:
 
 def test_a_renamed_single_column_group(data: Any) -> None:
     # A one-column group with another name is the ungrouped fit, keyed by group.
+    pytest.importorskip("xarray")
     sim = data[0]
     ranks = {"x": 1, "sa_2": 1, "sa_3": 1, "sa_4": 1, "choice": 1}
     a = _fit(sim, ranks=[1] * 5)
